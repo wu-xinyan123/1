@@ -1,0 +1,185 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <title>黑臭水体监测系统 - XML解析修复版</title>
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+    <style>
+        /* ... (样式代码与之前相同，为保证完整性已包含，实际使用时直接复制即可) ... */
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body { font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; height: 100vh; display: flex; flex-direction: column; }
+        .header { background: #1a472a; color: white; padding: 12px 24px; box-shadow: 0 2px 5px rgba(0,0,0,0.1); }
+        .header h2 { font-size: 1.4rem; display: flex; align-items: center; gap: 10px; }
+        .header p { font-size: 0.8rem; opacity: 0.9; margin-top: 5px; }
+        .main-content { display: flex; flex: 1; overflow: hidden; }
+        #map { flex: 3; background-color: #e0e0e0; }
+        .sidebar { width: 280px; background: #f8f9fa; border-left: 1px solid #dee2e6; padding: 20px 15px; display: flex; flex-direction: column; gap: 20px; overflow-y: auto; }
+        .section-title { font-size: 1rem; font-weight: 600; color: #2d6a4f; border-left: 4px solid #2d6a4f; padding-left: 10px; margin-bottom: 12px; }
+        .basemap-btn { display: block; width: 100%; padding: 8px 12px; margin-bottom: 8px; background: white; border: 1px solid #ced4da; border-radius: 8px; cursor: pointer; text-align: left; transition: all 0.2s; }
+        .basemap-btn:hover { background: #e9ecef; transform: translateX(3px); border-color: #2d6a4f; }
+        .legend-color { width: 20px; height: 20px; background-color: #e31a23; display: inline-block; margin-right: 8px; border-radius: 50%; border: 1px solid #333; }
+        .control-item { display: flex; align-items: center; gap: 10px; margin-top: 10px; cursor: pointer; }
+        .search-box { display: flex; gap: 8px; margin-top: 5px; }
+        #searchInput { flex: 1; padding: 8px; border: 1px solid #ced4da; border-radius: 6px; }
+        #searchBtn { padding: 8px 12px; background: #2d6a4f; color: white; border: none; border-radius: 6px; cursor: pointer; }
+        .status-msg { position: absolute; bottom: 15px; left: 15px; background: rgba(0,0,0,0.6); color: white; padding: 5px 12px; border-radius: 20px; font-size: 12px; z-index: 1000; pointer-events: none; }
+    </style>
+</head>
+<body>
+    <div class="header">
+        <h2>🌊 2018年中国部分省份黑臭水体监测系统</h2>
+        <p>数据来源：GeoScene Online · WFS服务 (XML解析修复版) | 三区域布局：页眉 | 地图区 | 底图库区</p>
+    </div>
+    <div class="main-content">
+        <div id="map"></div>
+        <div class="sidebar">
+            <div><div class="section-title">🗺️ 底图库 (Basemap Gallery)</div>
+                <button class="basemap-btn" data-basemap="streets">🏙️ 街道图 (Street Map)</button>
+                <button class="basemap-btn" data-basemap="satellite">🛰️ 卫星影像 (Satellite)</button>
+                <button class="basemap-btn" data-basemap="topo">🗻 地形图 (Topographic)</button>
+                <button class="basemap-btn" data-basemap="dark">🌙 暗色系 (Dark Mode)</button>
+            </div>
+            <div><div class="section-title">📖 图例 (Legend)</div>
+                <div><span class="legend-color"></span> 黑臭水体点位 (已认定)</div>
+                <div style="margin-top:5px; font-size:12px; color:#555;">● 红色圆点表示各认定水体位置</div>
+            </div>
+            <div><div class="section-title">🗂️ 图层控制 (Layer List)</div>
+                <div class="control-item" id="layerToggleControl"><input type="checkbox" id="layerToggle" checked> <label for="layerToggle">显示/隐藏：黑臭水体专题图层</label></div>
+            </div>
+            <div><div class="section-title">🔍 搜索框 (Search)</div>
+                <div class="search-box"><input type="text" id="searchInput" placeholder="搜索地点, 如: 北京, 上海..."><button id="searchBtn">搜索</button></div>
+            </div>
+            <div style="font-size:12px; color:#6c757d; text-align:center; margin-top:20px;">作业要求微件: 比例尺(右下角) | 图例 | 搜索框 | 图层列表</div>
+        </div>
+    </div>
+    <div id="statusMsg" class="status-msg">系统就绪，正在加载地图...</div>
+
+    <script>
+        const map = L.map('map').setView([34.5, 112.5], 6);
+        const basemaps = {
+            streets: L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OSM</a>' }),
+            satellite: L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', { attribution: '&copy; Esri' }),
+            topo: L.tileLayer('https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png', { attribution: '&copy; OpenTopoMap' }),
+            dark: L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png', { attribution: '&copy; CartoDB' })
+        };
+        let currentBasemap = basemaps.streets;
+        currentBasemap.addTo(map);
+        L.control.scale({ metric: true, imperial: false, position: 'bottomright' }).addTo(map);
+        
+        let wfsLayerGroup = null;
+        const wfsBaseUrl = 'https://www.geosceneonline.cn/server/services/Hosted/2018年我国部分省份已认定黑臭水体数量1/MapServer/WFSServer';
+        
+        async function loadBlackOdorWaterData() {
+            updateStatus('正在从GeoScene Online获取数据...');
+            try {
+                // 关键修改: 请求GML(文本XML)格式，不指定outputFormat，因为WFS默认返回GML
+                const xmlUrl = `${wfsBaseUrl}?service=WFS&version=2.0.0&request=GetFeature&typeNames=2018年我国部分省份已认定黑臭水体数量1`;
+                const response = await fetch(xmlUrl);
+                if (!response.ok) throw new Error(`HTTP错误: ${response.status}`);
+                const xmlText = await response.text();
+                const parser = new DOMParser();
+                const xmlDoc = parser.parseFromString(xmlText, "text/xml");
+                
+                // 解析XML，提取坐标和属性
+                const members = xmlDoc.getElementsByTagName("wfs:member");
+                if (members.length === 0) throw new Error("XML中没有找到数据成员");
+                
+                const features = [];
+                for (let i = 0; i < members.length; i++) {
+                    const member = members[i];
+                    // 查找几何坐标，通常为gml:Point或gml:pos
+                    const posElement = member.querySelector("gml\\:pos, pos");
+                    if (posElement && posElement.textContent) {
+                        const coords = posElement.textContent.trim().split(/\s+/);
+                        let lng, lat;
+                        if (coords.length >= 2) {
+                            // GML坐标通常是 经度 纬度 或 纬度 经度，这里假设经度纬度
+                            lng = parseFloat(coords[0]);
+                            lat = parseFloat(coords[1]);
+                            if (!isNaN(lng) && !isNaN(lat)) {
+                                // 簡單的属性提取
+                                let name = "黑臭水体";
+                                const nameElem = member.querySelector("wfs\\:name, name");
+                                if (nameElem) name = nameElem.textContent;
+                                features.push({ geometry: { type: "Point", coordinates: [lng, lat] }, properties: { name: name } });
+                            }
+                        }
+                    }
+                }
+                
+                if (features.length === 0) {
+                    // 如果还是没找到，尝试备用方法/模拟数据
+                    throw new Error("未能从XML中解析出坐标点");
+                }
+                
+                // 创建GeoJSON结构并显示
+                const geojsonData = { type: "FeatureCollection", features: features };
+                const waterLayer = L.geoJSON(geojsonData, {
+                    pointToLayer: (feature, latlng) => {
+                        return L.circleMarker(latlng, { radius: 7, fillColor: "#e31a23", color: "#ffffff", weight: 1.5, opacity: 1, fillOpacity: 0.85 });
+                    },
+                    onEachFeature: (feature, layer) => {
+                        let popupContent = `<b>黑臭水体</b><br>${feature.properties.name || "已认定点"}`;
+                        layer.bindPopup(popupContent);
+                    }
+                });
+                if (wfsLayerGroup) map.removeLayer(wfsLayerGroup);
+                wfsLayerGroup = waterLayer;
+                wfsLayerGroup.addTo(map);
+                updateStatus(`✅ 成功解析并加载 ${features.length} 个黑臭水体点位`);
+                if (features.length > 0) map.fitBounds(wfsLayerGroup.getBounds());
+            } catch (error) {
+                console.error("WFS加载失败:", error);
+                updateStatus(`⚠️ WFS解析失败: ${error.message}，使用默认样例数据`);
+                addDemoWaterData(); // 用演示数据保证有显示
+            }
+        }
+        
+        function addDemoWaterData() {
+            const demoSites = [
+                { lat: 31.23, lng: 121.47, name: "上海市", num: "12处" }, { lat: 39.90, lng: 116.40, name: "北京市", num: "8处" },
+                { lat: 23.13, lng: 113.27, name: "广州市", num: "15处" }, { lat: 30.57, lng: 104.06, name: "成都市", num: "6处" },
+                { lat: 34.34, lng: 108.94, name: "西安市", num: "5处" }, { lat: 32.06, lng: 118.78, name: "南京市", num: "9处" }
+            ];
+            const demoLayer = L.layerGroup();
+            demoSites.forEach(site => {
+                L.circleMarker([site.lat, site.lng], { radius: 8, fillColor: "#e31a23", color: "#fff", weight: 1, fillOpacity: 0.8 })
+                 .bindPopup(`<b>${site.name}</b><br>黑臭水体数量: ${site.num}`).addTo(demoLayer);
+            });
+            if (wfsLayerGroup) map.removeLayer(wfsLayerGroup);
+            wfsLayerGroup = demoLayer;
+            wfsLayerGroup.addTo(map);
+            updateStatus("使用演示数据展示黑臭水体分布 (WFS服务数据未能成功加载)");
+        }
+        
+        function updateStatus(msg) { const statusDiv = document.getElementById('statusMsg'); if (statusDiv) statusDiv.innerText = msg; }
+        
+        // 交互
+        document.querySelectorAll('.basemap-btn').forEach(btn => {
+            btn.addEventListener('click', (e) => {
+                map.removeLayer(currentBasemap);
+                currentBasemap = basemaps[btn.dataset.basemap];
+                currentBasemap.addTo(map);
+                updateStatus(`底图已切换至: ${btn.innerText}`);
+            });
+        });
+        document.getElementById('layerToggle').addEventListener('change', (e) => {
+            if (wfsLayerGroup) e.target.checked ? map.addLayer(wfsLayerGroup) : map.removeLayer(wfsLayerGroup);
+        });
+        document.getElementById('searchBtn').addEventListener('click', async () => {
+            const query = document.getElementById('searchInput').value.trim();
+            if (!query) return;
+            updateStatus(`正在搜索: ${query}...`);
+            try {
+                const res = await fetch(`https://nominatim.openstreetmap.org/search?format=json&q=${encodeURIComponent(query)}&limit=1`);
+                const data = await res.json();
+                if (data && data[0]) { const { lat, lon } = data[0]; map.setView([lat, lon], 12); L.popup().setLatLng([lat, lon]).setContent(`📍 搜索结果: ${query}`).openOn(map); updateStatus(`已定位到: ${query}`); }
+                else alert("未找到该地点");
+            } catch (err) { alert("搜索服务不可用"); }
+        });
+        loadBlackOdorWaterData();
+        window.addEventListener('resize', () => map.invalidateSize());
+    </script>
+</body>
+</html>
